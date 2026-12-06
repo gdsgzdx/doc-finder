@@ -1,43 +1,62 @@
 # doc_finder
 
 [![CI](https://github.com/gdsgzdx/doc-finder/actions/workflows/ci.yml/badge.svg)](https://github.com/gdsgzdx/doc-finder/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/badge/version-2.0.0-brightgreen.svg)](https://github.com/gdsgzdx/doc-finder/releases/tag/v2.0.0)
 [![C++17](https://img.shields.io/badge/C%2B%2B-17-blue.svg)](https://en.cppreference.com/w/cpp/17)
 [![CMake](https://img.shields.io/badge/CMake-3.16%2B-064F8C.svg)](https://cmake.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 [English](README.md) | **简体中文**
 
-`doc_finder` 是一个**零第三方依赖、纯 C++17** 编写的本地全文检索工具与引擎库。它递归扫描 Markdown/纯文本文件，构建带词位信息的倒排索引并持久化为 `DFI2`（含 CRC32 校验）二进制文件，支持 **Okapi BM25 相关性排序**、布尔与短语查询、中英文混合检索、命中片段高亮及增量索引更新。
+`doc_finder` 是一个**零第三方依赖、纯 C++17** 编写的本地全文检索引擎与命令行工具。**v2.0.0** 完成三大核心内核升级：**`DFI3` Delta+Varint 倒排压缩与跨平台 `mmap` 按需解码**、**`std::thread` 多线程确定性并行建索引**、以及 **WAND Top-K 动态剪枝**——在 10,000 篇文档基准下实现 **71.9% 体积压缩（3.56x）**、**3.85x 多线程建索引加速**、**~9 ms 冷启动加载**，以及 **10.3x WAND Top-K 加速**（与全量暴力 BM25 排序 **100% 完全等价**）。
+
+![doc_finder search demo](assets/search-demo.png)
 
 ---
 
 ## 核心特性
 
-- **零外部依赖**：仅依赖 C++17 标准库（`std::filesystem`、标准容器与流）及 CMake/CTest，跨平台开箱即编译。
-- **Okapi BM25 相关性排序**：采用非负平滑 IDF、词频饱和（`k1 = 1.2`）与文档长度归一化（`b = 0.75`），避免全文档命中高频词得 0 分。
-- **丰富的查询语法**：支持隐式/显式 `AND`、`OR`、`NOT` / `-term` 排除、括号 `(...)` 及基于词位（positions）的精确短语匹配 `"exact phrase"`。
-- **UTF-8 与中文检索**：内置 UTF-8 解码器，支持英文小写归一化、停用词过滤与 CJK 重叠 Bigram 切词（保留单字边界），无缝检索中英混合文档。
-- **上下文摘要高亮与 JSON 输出**：检索结果默认附带行号与 UTF-8 边界安全的 `[高亮]` 片段，并提供 `--json` 结构化输出。
-- **增量索引更新**：记录文件 `mtime` 与大小，重复执行 `index` 自动跳过未改文件、更新变更文件、清理已删文件；自动忽略 `.git`、`node_modules`、`build*` 等目录，支持 `--ext` 自定义扩展名。
-- **高可靠 `DFI2` 二进制持久化**：显式小端编解码、防畸形文件 OOM 的预分配边界校验、IEEE 802.3 CRC32 校验和，以及兼容 Windows 中文/Unicode 路径的安全临时文件替换。
-- **内置基准测试（`bench`）**：一键复现内存索引吞吐、DFI2 读写与混合查询延迟。
+- **零外部依赖**：纯 C++17 标准库（`std::filesystem`、`std::thread`、标准容器）+ 跨平台原生系统内存映射（Windows `CreateFileMappingW + MapViewOfFile` / POSIX `mmap`）+ CMake/CTest，开箱即编译。
+- **`DFI3` 压缩格式 + `mmap` 按需读取**：
+  - 倒排表中的有序 `doc_id` 与词位 `positions` 采用 **Delta 差值 + LEB128 Varint** 压缩，相比未压缩定长格式体积缩小 **~72%（3.56x）**。
+  - 查询时通过零依赖 RAII `MappedFile` 映射索引文件，冷启动仅解析文档元数据与词典区 `(term -> file_offset, byte_len, df, max_bm25)`（**0 条倒排表被提前反序列化**），仅对命中词项按需解码。
+  - 保留显式小端编解码、Slicing-by-8 高速 IEEE 802.3 CRC32 校验与防畸形文件 OOM 边界校验；增量更新重写前自动释放 Windows `mmap` 映射句柄再做 `.tmp`/`.bak` 原子替换。
+- **多线程确定性并行建索引（`--threads <N>`）**：
+  - 使用 `std::thread` 分片并行完成文件读取、UTF-8/CJK 分词与无锁局部倒排块（`IndexShard`）构建，主线程按固定 `doc_id` 顺序确定性归并。
+  - 经回归测试验证，`--threads 1` 与 `--threads 4` 生成的 `DFI3` 索引文件**逐字节一致**、查询排序与得分 **100% 确定性一致**。
+- **WAND Top-K 剪枝（100% 等价保证）**：
+  - 基于 `DFI3` 词典预存的 `max_bm25` 上界实现经典 **WAND（Weak AND）** Top-K 剪枝与指数跳跃（Galloping Search），在多词 `OR` / 自由词 Top-K 检索中跳过 **~89.7%** 的低分候选文档，加速 **10.3x**。
+  - 复杂 `AND` / `NOT` / 精确 `"短语"` 查询继续走精准词位 AST 求交路径；内置回归测试强制验证 WAND 与全量暴力 BM25 结果顺序与得分 **100% 一致**。
+- **Okapi BM25、中英混合检索与高亮摘要**：
+  - 非负平滑 IDF（`k1 = 1.2`、`b = 0.75`），支持隐式/显式 `AND`、`OR`、`NOT`/`-term`、`(...)`、精确短语匹配、CJK 重叠 Bigram 中文检索、UTF-8 安全 `[高亮]` 行片段、`--json` 输出及内置 10,000 篇文档 `bench`。
 
 ---
 
-## 架构概览
+## v2.0.0 架构概览
 
 ```mermaid
 flowchart LR
-    Dir["文档目录"] --> Scanner["DocumentScanner（增量扫描与目录忽略）"]
-    Scanner --> Tokenizer["UTF-8 / CJK Bigram 分词器"]
-    Tokenizer --> Index["词位倒排索引 InvertedIndex（有序倒排表）"]
-    Index <--> Store["IndexStore（DFI2 小端编码 + CRC32）"]
-    Query["CLI 查询语句"] --> Parser["布尔与短语 QueryParser（AST）"]
-    Parser --> Engine["SearchEngine（BM25 + 最短列表优先求交）"]
-    Index --> Engine
-    Engine --> Snippet["SnippetExtractor（UTF-8 安全高亮摘要）"]
+    Dir["文档目录"] --> Scanner["DocumentScanner\n（增量扫描与目录忽略）"]
+    Scanner --> Workers["std::thread 分片并行\n（并行读盘 + UTF-8/CJK 分词\n+ 无锁局部倒排块）"]
+    Workers --> Merge["主线程按固定 doc_id 顺序\n确定性归并（InvertedIndex）"]
+    Merge --> Save["DFI3 编码器\n（Delta + LEB128 Varint\n+ max_bm25 + CRC32）"]
+    Save --> Disk[("index.bin (DFI3)")]
+    Disk --> MMap["RAII MappedFile\n（Win32 MapViewOfFile / POSIX mmap）\n仅映射文档表与词典区"]
+    Query["CLI 查询语句"] --> Parser["布尔与短语\nQueryParser（AST）"]
+    Parser --> Dispatch{"纯 OR / 自由词\nTop-K 查询？"}
+    Dispatch -- 是 --> WAND["WAND Top-K 剪枝\n（max_bm25 上界 + 跳跃推进\n+ 按需轻量解码）"]
+    Dispatch -- 否 --> AST["精准 AST 求值\n（AND / NOT / 词位短语\n+ 按需解码）"]
+    MMap --> WAND
+    MMap --> AST
+    WAND --> Snippet["SnippetExtractor\n（UTF-8 安全高亮摘要）"]
+    AST --> Snippet
     Snippet --> Output["终端输出（文本 / JSON）"]
 ```
+
+### 多线程并行建索引与 WAND 原理简述
+
+1. **多线程确定性建索引**：`DocumentScanner` 先将扫描路径按字典序排序并等分为连续分片，每个 `std::thread` 独立读盘、分词并构建局部 `IndexShard`（全程无锁竞争）；随后主线程按固定分片顺序重映射连续 `doc_id` 并顺序归并，由于各分片 `doc_id` 严格递增，倒排表可直接 `O(1)` 摊还追加且无需重新排序。
+2. **WAND Top-K 剪枝**：`DFI3` 词典为每个词项预存其倒排表中的精确最高得分 `max_bm25`。执行多词 `OR` Top-K 检索时，算法按当前 `doc_id` 对游标排序，累加词项上界直至找到使累计上界达到当前第 K 名阈值的 Pivot 词项；位于 Pivot 之前的所有文档从数学上不可能进入 Top-K，直接通过指数跳跃（Galloping Search）跳过而不做 BM25 计算。
 
 ---
 
@@ -54,7 +73,7 @@ flowchart LR
 
 ```powershell
 cmake -S . -B build -DDOC_FINDER_BUILD_TESTS=ON
-cmake --build build --config Release
+cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
@@ -80,47 +99,29 @@ ctest --test-dir build --output-on-failure
 
 默认索引路径为 `.doc_finder/index.bin`，可通过 `--store <path>` 指定。
 
-### 1. 首次建索引与增量更新
+### 1. 多线程建索引与增量更新
 
 ```powershell
-# 首次索引（默认处理 .md/.txt，可用 --ext md,txt,cpp 自定义扩展名）
-.\build\Release\doc_finder.exe index examples\documents
-# Indexed 6 document(s) (added: 6, updated: 0, unchanged: 0, removed: 0), 425 term(s) in 28.5 ms.
+# 首次多线程建索引（--threads 默认按 CPU 核心数自动选择）
+.\build\Release\doc_finder.exe index examples\documents --threads 4
+# Indexed 6 document(s) (added: 6, updated: 0, unchanged: 0, removed: 0), 425 term(s) using 4 thread(s) in 5.5 ms.
 
-# 再次执行自动增量跳过未改文件（加 --full 强制全量重建）
+# 再次执行自动增量跳过未改文件（无需解码倒排表或重写磁盘）
 .\build\Release\doc_finder.exe index examples\documents
-# Indexed 6 document(s) (added: 0, updated: 0, unchanged: 6, removed: 0), 425 term(s) in 3.7 ms.
+# Indexed 6 document(s) (added: 0, updated: 0, unchanged: 6, removed: 0), 425 term(s) using 6 thread(s) in 1.5 ms.
 ```
 
 ### 2. 布尔查询、短语查询与中文检索
 
 ```powershell
 # 布尔组合与排除（BM25 排序 + 命中行高亮）
-.\build\Release\doc_finder.exe search "(bm25 OR crc32) -legacy" --limit 3
-```
+.\build\Release\doc_finder.exe search "(bm25 OR crc32) -legacy" --limit 2
 
-```text
-1.1244	examples/documents/algorithms.md	bm25
-  L3: Modern C++17 search engines combine an inverted index with Okapi [BM25] ranking to retrieve relevant documents in sub-millisecond time.
-  L5: ## Why [BM25] Beats Naive TF-IDF
-0.8292	examples/documents/notes.txt	crc32
-  L7: ...es, and protects integrity with an IEEE 802.3 [CRC32] trailer.
-0.5986	examples/documents/zh_performance.md	crc32
-  L5: ...过为 DFI2 格式加入显式小端编码与 [CRC32] 校验和、全程使用 `std::filesystem::path` 处理 Unicode 路径，以及在增量...
-```
+# 精确短语查询（Bash 下为 '"inverted index"'）
+.\build\Release\doc_finder.exe search '"inverted index"' --limit 2
 
-```powershell
-# 精确短语查询（PowerShell 5.1 传双引号需写作 '\"inverted index\"'，Bash 为 '"inverted index"'）
-.\build\Release\doc_finder.exe search '\"inverted index\"'
-
-# 中文检索
-.\build\Release\doc_finder.exe search "倒排索引"
-```
-
-```text
-1.6874	examples/documents/zh_search_engine.md	倒排索引
-  L1: # 本地全文检索与[倒排索引]架构
-  L7: 1. **[倒排索引]与词位记录**：在倒排表中保存词频与词位置（positions），既能快速完成 BM25 相关性排序，又...
+# 中文全文检索
+.\build\Release\doc_finder.exe search "倒排索引" --limit 2
 ```
 
 ### 3. JSON 输出、统计与清理
@@ -133,60 +134,55 @@ ctest --test-dir build --output-on-failure
 .\build\Release\doc_finder.exe clear
 ```
 
-```text
-Documents: 6
-Terms: 425
-Total words: 541
-Avg doc length: 90.17
-Index size: 14250 bytes
-```
-
 ---
 
-## 实测性能基准
+## 实测性能基准（10,000 篇文档）
 
 运行内置基准测试命令：
 
 ```powershell
-.\build\Release\doc_finder.exe bench --docs 2000 --queries 200
+.\build\Release\doc_finder.exe bench --docs 10000 --queries 200 --threads 8
 ```
 
-在 Windows 11（x64，MSVC 19.51 Release）上的实测结果：
+在 Windows 11（x64，MSVC 19.51 Release）上的实测数据：
 
 | 指标 | 实测数据 |
 | :--- | :--- |
-| 合成中英混合语料 | 2,000 篇文档，330,657 词元（2.26 MB），2,093 唯一词项 |
-| 分词 + 倒排索引构建 | **44.19 ms**（**51.06 MB/s**） |
-| DFI2 写入磁盘 | **22.67 ms**（3,048.66 KB） |
-| DFI2 加载（含 CRC32 全量校验） | **38.15 ms** |
-| 混合检索（200 次 BM25/布尔/短语/中文查询） | **平均 0.705 ms**，**P95 0.889 ms** |
+| 合成语料规模 | **10,000 篇文档**，1,378,029 词元（9.19 MB），10,124 唯一词项 |
+| 单线程建索引（`1T`） | 165.87 ms（55.40 MB/s） |
+| 多线程并行建索引（`8T`） | **43.04 ms**（**213.52 MB/s**，**3.85x 加速**） |
+| `DFI3` 压缩写入 | **42.11 ms** \| `10,300.20 KB -> 2,896.82 KB`（**压缩率 -71.88%**，**3.56x 压缩比**） |
+| `DFI3` `mmap` 冷启动加载 | **9.15 ms**（仅映射词典与文档元数据 + CRC32 校验，**0 条倒排表解码**） |
+| 暴力 BM25（200 次多词 OR 查询） | 平均 2.184 ms，P95 2.309 ms \| 评估 976,734 篇文档 |
+| **WAND Top-10**（200 次多词 OR 查询） | **平均 0.212 ms，P95 0.326 ms** \| 仅评估 **100,994 篇文档**（**89.7% 剪枝跳过**，**10.30x 加速**） |
 
 ---
 
-## DFI2 二进制索引格式
+## DFI3 二进制索引格式
 
-所有多字节整数均按**显式小端序（Little-Endian）**编解码：
+所有定长多字节整数与 IEEE 754 `f64` 均采用**显式小端序（Little-Endian）**编解码，倒排表采用 **Delta 差值 + LEB128 Varint** 编码：
 
 | 区块 | 字段结构 |
 | :--- | :--- |
-| 文件头（12 字节） | `magic[4] = "DFI2"`，`version: u32 (2)`，`flags: u32 (0)` |
+| 文件头（44 字节） | `magic[4] = "DFI3"`，`version: u32 (3)`，`flags: u32 (0)`，`doc_offset: u64`，`dict_offset: u64`，`postings_offset: u64`，`postings_size: u64` |
 | 文档表 | `doc_count: u32`，重复 `[id: u32, path_len: u32, path_utf8, word_count: u32, mtime_ns: i64, file_size: u64]` |
-| 倒排表（按词项排序） | `term_count: u32`，重复 `[term_len: u32, term_utf8, posting_count: u32, 重复 [doc_id: u32, tf: u32, pos_count: u32, pos_0..n: u32]]` |
-| 校验尾（4 字节） | `crc32: u32`（覆盖文件头 + 文档表 + 倒排表的 IEEE 802.3 CRC32 校验和） |
+| 词典区（按词项排序） | `term_count: u32`，重复 `[term_len: u32, term_utf8, file_offset: u64, byte_len: u32, df: u32, max_bm25: f64]` |
+| 压缩倒排区 | 每词项占 `byte_len` 字节，连续编码 `df` 条：`[doc_id_delta: varint32, (tf<<1)\|diff_pos: varint64, (可选 pos_count: varint32), pos_deltas...: varint32]` |
+| 校验尾（4 字节） | `crc32: u32`（覆盖文件头 + 文档表 + 词典区 + 压缩倒排区的 IEEE 802.3 CRC32 校验和） |
 
-加载时严格校验魔数、CRC32、版本号、所有计数预分配上界（防损坏文件 OOM）、文档 ID 唯一性、倒排引用合法性与文件尾对齐。
+`open_mapped` 加载时严格校验魔数、CRC32、区块偏移合法性、所有计数预分配上界（防损坏文件 OOM）、文档 ID 唯一性、词典切片边界与 `max_bm25` 合法性；按需解码时严格检查 Varint 溢出、`doc_id` 严格递增与切片尾对齐。
 
 ---
 
 ## 目录结构
 
-- `include/doc_finder/`：公开接口与数据模型
-- `src/core/`：`Tokenizer`、`QueryParser`、`DocumentScanner`、`InvertedIndex`、`SnippetExtractor`、`SearchEngine`
-- `src/infrastructure/`：`IndexStore`（`DFI2` 序列化与 CRC32 校验）
-- `src/app/`：CLI 解析、JSON 格式化、内置 Benchmark 与 Windows UTF-8 入口适配
-- `tests/`：8 组零依赖 CTest 测试（含中文路径、损坏索引防护、布尔/短语/BM25 与端到端 CLI 测试）
-- `examples/documents/`：可直接上手体验的中英文混合演示语料
-- `.github/workflows/ci.yml`：Ubuntu（GCC/Clang）+ Windows（MSVC）+ macOS（Clang）三平台 CI
+- `include/doc_finder/`：公开头文件（含 `mapped_file.hpp`、`varint_codec.hpp`、`inverted_index.hpp`、`index_store.hpp`、`document_scanner.hpp`、`search_engine.hpp` 等）
+- `src/core/`：`Tokenizer`、`QueryParser`、`DocumentScanner`（多线程分片建索引）、`InvertedIndex`（BM25 + WAND + 按需 `mmap` 解码）、`SnippetExtractor`、`SearchEngine`
+- `src/infrastructure/`：`MappedFile`（Win32/POSIX RAII）与 `IndexStore`（`DFI3` 编解码 + Slicing-by-8 CRC32 + 原子替换）
+- `src/app/`：CLI 解析、JSON 格式化、10,000 篇文档 Benchmark 与 Windows UTF-8 入口适配
+- `tests/`：8 组零依赖 CTest 测试（覆盖中文路径、DFI3 损坏/防 OOM、`mmap` 句柄释放与重写、`--threads 1` vs `4` 确定性、WAND 与暴力 BM25 100% 等价性与端到端 CLI）
+- `assets/search-demo.png`：基于 v2.0.0 真实运行输出的终端演示截图
+- `.github/workflows/ci.yml`：Ubuntu（GCC/Clang）+ Windows（MSVC）+ macOS（Clang）4 路 CI
 
 ## 退出码
 
