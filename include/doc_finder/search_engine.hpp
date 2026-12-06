@@ -14,6 +14,7 @@ struct SearchOptions {
     std::size_t limit{10};
     bool include_snippets{false};
     std::size_t max_snippets{2};
+    bool use_wand{true};
 };
 
 class SearchEngine {
@@ -21,6 +22,11 @@ public:
     explicit SearchEngine(InvertedIndex index);
     std::vector<SearchResult> search(std::string_view query, std::size_t limit) const;
     std::vector<SearchResult> search(std::string_view query, const SearchOptions& options) const;
+    std::vector<SearchResult> search(std::string_view query,
+                                     const SearchOptions& options,
+                                     SearchStats* stats) const;
+
+    const InvertedIndex& index() const noexcept { return index_; }
 
 private:
     InvertedIndex index_;

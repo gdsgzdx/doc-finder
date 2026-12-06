@@ -17,6 +17,7 @@ struct ScanOptions {
     std::vector<std::string> extensions{".md", ".txt"};
     std::vector<std::string> ignore_dirs{
         ".git", ".doc_finder", "node_modules", "build", "target", "dist", ".vs", ".idea", ".vscode"};
+    std::size_t threads{0}; // 0 = auto (std::thread::hardware_concurrency())
 };
 
 struct ScannedFile {
@@ -46,9 +47,14 @@ public:
     std::vector<ScannedFile> list_files(const std::filesystem::path& root,
                                         const ScanOptions& options = {}) const;
     ScanReport scan(const std::filesystem::path& root, const ScanOptions& options = {}) const;
+    InvertedIndex build_index(const std::filesystem::path& root,
+                              const ScanOptions& options = {},
+                              std::vector<std::string>* errors = nullptr) const;
     IncrementalUpdateStats update_index(const std::filesystem::path& root,
                                         InvertedIndex& index,
                                         const ScanOptions& options = {}) const;
+
+    static std::size_t resolve_thread_count(std::size_t requested, std::size_t work_items);
 
 private:
     Tokenizer tokenizer_;

@@ -1,10 +1,12 @@
 cmake_minimum_required(VERSION 3.16)
-project(doc_finder VERSION 1.0.0 LANGUAGES CXX)
+project(doc_finder VERSION 2.0.0 LANGUAGES CXX)
 
 option(DOC_FINDER_BUILD_TESTS "Build tests" ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+find_package(Threads REQUIRED)
 
 add_library(doc_finder_core
     src/core/tokenizer.cpp
@@ -13,9 +15,11 @@ add_library(doc_finder_core
     src/core/inverted_index.cpp
     src/core/snippet_extractor.cpp
     src/core/search_engine.cpp
+    src/infrastructure/mapped_file.cpp
     src/infrastructure/index_store.cpp
 )
 target_include_directories(doc_finder_core PUBLIC include)
+target_link_libraries(doc_finder_core PUBLIC Threads::Threads)
 target_compile_options(doc_finder_core
     PUBLIC
         $<$<CXX_COMPILER_ID:MSVC>:/utf-8>
