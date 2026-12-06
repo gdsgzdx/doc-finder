@@ -59,7 +59,8 @@ jobs:
             BIN=./build/${{ matrix.config }}/doc_finder.exe
           fi
           "$BIN" --version
-          "$BIN" index examples/documents --store ./build/smoke.bin
+          "$BIN" index examples/documents --store ./build/smoke.bin --threads 4
           "$BIN" search '"inverted index"' --store ./build/smoke.bin
+          "$BIN" search '(bm25 OR crc32) -legacy' --store ./build/smoke.bin
           "$BIN" search '倒排索引' --store ./build/smoke.bin --json
-          "$BIN" bench --docs 200 --queries 50
+          "$BIN" bench --docs 500 --queries 50 --threads 2

@@ -4,6 +4,7 @@
 #endif
 
 #include <cassert>
+#include <cmath>
 #include <iostream>
 
 int main() {
@@ -26,7 +27,25 @@ int main() {
     assert(result.path == "one.md");
     assert(result.matched_terms.size() == 2);
 
-    assert(engine.search("cpp OR rust", 10).size() == 2);
+    // WAND vs Brute-Force via SearchEngine
+    doc_finder::SearchOptions opts_wand;
+    opts_wand.limit = 10;
+    opts_wand.use_wand = true;
+    doc_finder::SearchOptions opts_brute = opts_wand;
+    opts_brute.use_wand = false;
+
+    doc_finder::SearchStats wand_stats{};
+    doc_finder::SearchStats brute_stats{};
+    const auto r_wand = engine.search("cpp OR rust", opts_wand, &wand_stats);
+    const auto r_brute = engine.search("cpp OR rust", opts_brute, &brute_stats);
+    assert(wand_stats.used_wand);
+    assert(!brute_stats.used_wand);
+    assert(r_wand.size() == 2 && r_brute.size() == 2);
+    for (std::size_t i = 0; i < r_wand.size(); ++i) {
+        assert(r_wand[i].path == r_brute[i].path);
+        assert(std::abs(r_wand[i].score - r_brute[i].score) <= 1e-12);
+    }
+
     assert(engine.search("modern -rust", 10).size() == 1);
     assert(engine.search("\"inverted index\"", 10).size() == 1);
     assert(engine.search("倒排索引", 10).size() == 1);
