@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu GCC
+            os: ubuntu-latest
+            cxx: g++
+            config: Release
+          - name: Ubuntu Clang
+            os: ubuntu-latest
+            cxx: clang++
+            config: Release
+          - name: Windows MSVC
+            os: windows-latest
+            cxx: cl
+            config: Release
+          - name: macOS Clang
+            os: macos-latest
+            cxx: clang++
+            config: Release
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (Unix)
+        if: runner.os != 'Windows'
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DDOC_FINDER_BUILD_TESTS=ON
+
+      - name: Configure CMake (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -DDOC_FINDER_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config ${{ matrix.config }} --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+
+      - name: Smoke Test CLI & Benchmark
+        shell: bash
+        run: |
+          BIN=./build/doc_finder
+          if [ -f ./build/${{ matrix.config }}/doc_finder.exe ]; then
+            BIN=./build/${{ matrix.config }}/doc_finder.exe
+          fi
+          "$BIN" --version
+          "$BIN" index examples/documents --store ./build/smoke.bin
+          "$BIN" search '"inverted index"' --store ./build/smoke.bin
+          "$BIN" search '倒排索引' --store ./build/smoke.bin --json
+          "$BIN" bench --docs 200 --queries 50
