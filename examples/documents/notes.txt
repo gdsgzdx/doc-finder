@@ -1,0 +1,7 @@
+# Persistence & Incremental Indexing
+
+Indexing documents once and saving the inverted index to a binary file makes repeated search dramatically faster than scanning files on every query.
+
+## DFI2 Binary Format
+
+The DFI2 format encodes all integers in explicit little-endian byte order, stores token positions for exact phrase search, records file modification timestamps and sizes for incremental updates, and protects integrity with an IEEE 802.3 CRC32 trailer.
